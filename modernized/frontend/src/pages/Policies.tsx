@@ -178,6 +178,11 @@ export default function Policies() {
 
   function formToBody(): Record<string, unknown> {
     const body: Record<string, unknown> = {};
+    for (const fd of cfg.fields) {
+      if (fd.options?.length && !form[fd.name]) {
+        body[fd.name] = fd.options[0].value;
+      }
+    }
     for (const [k, v] of Object.entries(form)) {
       if (v === '' || v == null) continue;
       if (NUMERIC.has(k)) {
