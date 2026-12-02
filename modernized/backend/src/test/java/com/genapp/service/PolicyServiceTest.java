@@ -2,11 +2,13 @@ package com.genapp.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.genapp.dto.PolicyRequest;
 import com.genapp.dto.PolicyResponse;
+import com.genapp.repo.HouseRepository;
 import com.genapp.service.PolicyService.PolicyType;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -22,6 +24,9 @@ class PolicyServiceTest {
 
     @Autowired
     PolicyService policies;
+
+    @Autowired
+    HouseRepository houses;
 
     private static PolicyRequest motorRequest(Long customerNumber, String make) {
         PolicyRequest r = new PolicyRequest();
@@ -119,6 +124,22 @@ class PolicyServiceTest {
         GenAppException ex = assertThrows(GenAppException.class,
                 () -> policies.getPolicy(PolicyType.HOUSE, 4L, 6L));
         assertEquals("01", ex.getReturnCode());
+    }
+
+
+    @Test
+    void policyNumbersAreNotReissuedAfterDelete() {
+        PolicyResponse first = policies.addPolicy(PolicyType.MOTOR, motorRequest(2L, "FORD"));
+        policies.deletePolicy(PolicyType.MOTOR, 2L, first.policyNumber);
+        PolicyResponse second = policies.addPolicy(PolicyType.MOTOR, motorRequest(2L, "FORD"));
+        assertTrue(second.policyNumber > first.policyNumber,
+                "replacement number " + second.policyNumber + " did not advance past " + first.policyNumber);
+    }
+
+    @Test
+    void deleteRemovesOrphanedRowsFromEveryPolicyDetailTable() {
+        policies.deletePolicy(PolicyType.COMMERCIAL, 6L, 7L);
+        assertFalse(houses.findById(7L).isPresent(), "house detail row survived commercial-key deletion");
     }
 
     @Test

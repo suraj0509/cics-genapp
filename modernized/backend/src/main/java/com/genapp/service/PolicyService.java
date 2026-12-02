@@ -23,7 +23,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Locale;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -60,12 +59,12 @@ public class PolicyService {
     private final HouseRepository houses;
     private final CommercialRepository commercials;
     private final ClaimRepository claims;
-    private final long firstIdentityValue;
+    private final IdentityCounterService identities;
 
     public PolicyService(PolicyRepository policies, CustomerRepository customers,
             MotorRepository motors, EndowmentRepository endowments, HouseRepository houses,
             CommercialRepository commercials, ClaimRepository claims,
-            @Value("${genapp.first-identity-value}") long firstIdentityValue) {
+            IdentityCounterService identities) {
         this.policies = policies;
         this.customers = customers;
         this.motors = motors;
@@ -73,7 +72,7 @@ public class PolicyService {
         this.houses = houses;
         this.commercials = commercials;
         this.claims = claims;
-        this.firstIdentityValue = firstIdentityValue;
+        this.identities = identities;
     }
 
     public PolicyResponse getPolicy(PolicyType type, Long customerNumber, Long policyNumber) {
@@ -122,7 +121,7 @@ public class PolicyService {
         }
         Customer customer = customers.findByCustomerNumber(customerNumber)
                 .orElseThrow(GenAppException::customerMissing);
-        long next = Math.max(firstIdentityValue, policies.maxPolicyNumber() + 1);
+        long next = identities.nextPolicyNumber();
         LocalDateTime now = nowTruncated();
         Policy p = new Policy(next);
         p.setCustomerNumber(customer.getCustomerNumber());
@@ -138,7 +137,7 @@ public class PolicyService {
         if (type == PolicyType.COMMERCIAL) {
             throw GenAppException.unsupported("Update of commercial policies is not supported");
         }
-        Policy p = findPolicy(type, customerNumber, policyNumber);
+        Policy p = findPolicyForUpdate(type, customerNumber, policyNumber);
         if (req.lastChanged == null) {
             throw GenAppException.invalid("lastChanged is required for optimistic concurrency check");
         }
@@ -163,19 +162,28 @@ public class PolicyService {
         for (Claim c : claims.findByPolicyNumber(policyNumber)) {
             claims.delete(c);
         }
-        deleteTypeRow(type, policyNumber);
+        deleteAllTypeRows(policyNumber);
         policies.delete(p);
     }
 
     // ---- internals ----
 
     private Policy findPolicy(PolicyType type, Long customerNumber, Long policyNumber) {
-        Policy p = policies.findByPolicyNumberAndCustomerNumber(policyNumber, customerNumber)
+        return checkPolicyType(type, policies.findByPolicyNumberAndCustomerNumber(policyNumber, customerNumber)
                 .orElseThrow(() -> GenAppException.notFound(
-                        "Policy " + policyNumber + " for customer " + customerNumber));
+                        "Policy " + policyNumber + " for customer " + customerNumber)));
+    }
+
+    private Policy findPolicyForUpdate(PolicyType type, Long customerNumber, Long policyNumber) {
+        return checkPolicyType(type, policies.findForUpdate(policyNumber, customerNumber)
+                .orElseThrow(() -> GenAppException.notFound(
+                        "Policy " + policyNumber + " for customer " + customerNumber)));
+    }
+
+    private Policy checkPolicyType(PolicyType type, Policy p) {
         if (!type.code.equals(p.getPolicyType())) {
             throw GenAppException.notFound(
-                    "Policy " + policyNumber + " is not a " + type.path + " policy");
+                    "Policy " + p.getPolicyNumber() + " is not a " + type.path + " policy");
         }
         return p;
     }
@@ -272,13 +280,11 @@ public class PolicyService {
         }
     }
 
-    private void deleteTypeRow(PolicyType type, long policyNumber) {
-        switch (type) {
-            case MOTOR -> motors.deleteById(policyNumber);
-            case ENDOWMENT -> endowments.deleteById(policyNumber);
-            case HOUSE -> houses.deleteById(policyNumber);
-            case COMMERCIAL -> commercials.deleteById(policyNumber);
-        }
+    private void deleteAllTypeRows(long policyNumber) {
+        motors.findById(policyNumber).ifPresent(motors::delete);
+        endowments.findById(policyNumber).ifPresent(endowments::delete);
+        houses.findById(policyNumber).ifPresent(houses::delete);
+        commercials.findById(policyNumber).ifPresent(commercials::delete);
     }
 
     private PolicyResponse toResponse(PolicyType type, Policy p) {

@@ -1,3 +1,6 @@
+INSERT INTO identity_counter (name, next_value) VALUES ('customer', 1000001);
+INSERT INTO identity_counter (name, next_value) VALUES ('policy', 1000001);
+
 -- Seed data extracted from base/cntl/db2cre.jcl (Db2 INSERT statements).
 -- H2-compatible equivalents; values are byte-identical to the Db2 seeds.
 

@@ -7,7 +7,6 @@ import com.genapp.model.CustomerSecure;
 import com.genapp.repo.CustomerRepository;
 import com.genapp.repo.CustomerSecureRepository;
 import java.time.LocalDate;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,13 +20,13 @@ public class CustomerService {
 
     private final CustomerRepository customers;
     private final CustomerSecureRepository customerSecure;
-    private final long firstIdentityValue;
+    private final IdentityCounterService identities;
 
     public CustomerService(CustomerRepository customers, CustomerSecureRepository customerSecure,
-            @Value("${genapp.first-identity-value}") long firstIdentityValue) {
+            IdentityCounterService identities) {
         this.customers = customers;
         this.customerSecure = customerSecure;
-        this.firstIdentityValue = firstIdentityValue;
+        this.identities = identities;
     }
 
     public CustomerResponse getCustomer(Long customerNumber) {
@@ -39,7 +38,7 @@ public class CustomerService {
     @Transactional
     public CustomerResponse addCustomer(CustomerRequest req) {
         validate(req);
-        long next = Math.max(firstIdentityValue, customers.maxCustomerNumber() + 1);
+        long next = identities.nextCustomerNumber();
         Customer c = new Customer(next);
         apply(c, req);
         c.setPostcode(upper(c.getPostcode()));
