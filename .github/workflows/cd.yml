@@ -1,0 +1,255 @@
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false
+
+env:
+  GCP_REGION: us-central1
+  AR_REPO: genapp
+  COMMIT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  gcp-auth:
+    name: GCP authentication and project resolution
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    outputs:
+      project_id: ${{ steps.project.outputs.project_id }}
+    steps:
+      - name: Confirm deployment commit is current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current_sha=$(gh api "repos/${{ github.repository }}/commits/main" --jq .sha)
+          if [ "$current_sha" != "$COMMIT_SHA" ]; then
+            echo "Refusing stale deployment: commit $COMMIT_SHA is not current main ($current_sha)" >&2
+            exit 1
+          fi
+      - name: Extract project ID from GCP_PROJECT_KEY without printing the key
+        id: project
+        env:
+          GCP_PROJECT_KEY: ${{ secrets.GCP_PROJECT_KEY }}
+        run: |
+          if [ -z "$GCP_PROJECT_KEY" ]; then
+            echo 'GCP_PROJECT_KEY secret is missing or empty' >&2
+            exit 1
+          fi
+          project_id=$(printf '%s' "$GCP_PROJECT_KEY" | jq -r '.project_id // empty')
+          if [ -z "$project_id" ]; then
+            echo 'GCP_PROJECT_KEY does not contain project_id' >&2
+            exit 1
+          fi
+          echo "project_id=$project_id" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_PROJECT_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+
+  publish-images:
+    name: Artifact Registry publish
+    needs: gcp-auth
+    runs-on: ubuntu-latest
+    env:
+      PROJECT_ID: ${{ needs.gcp-auth.outputs.project_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT_SHA }}
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_PROJECT_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Enable required Google Cloud services
+        run: |
+          gcloud services enable artifactregistry.googleapis.com run.googleapis.com \
+            --project "$PROJECT_ID"
+      - name: Authenticate Docker to Artifact Registry
+        run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
+      - name: Ensure Artifact Registry repository
+        run: |
+          gcloud artifacts repositories describe ${{ env.AR_REPO }} \
+            --location ${{ env.GCP_REGION }} --project "$PROJECT_ID" \
+          || gcloud artifacts repositories create ${{ env.AR_REPO }} \
+            --repository-format docker --location ${{ env.GCP_REGION }} \
+            --project "$PROJECT_ID"
+      - name: Build and push backend image
+        run: |
+          IMAGE=${{ env.GCP_REGION }}-docker.pkg.dev/${PROJECT_ID}/${{ env.AR_REPO }}/backend
+          docker build -t "$IMAGE:${{ env.COMMIT_SHA }}" -t "$IMAGE:latest" modernized/backend
+          docker push "$IMAGE:${{ env.COMMIT_SHA }}"
+          docker push "$IMAGE:latest"
+      - name: Build and push frontend image
+        run: |
+          IMAGE=${{ env.GCP_REGION }}-docker.pkg.dev/${PROJECT_ID}/${{ env.AR_REPO }}/frontend
+          docker build -t "$IMAGE:${{ env.COMMIT_SHA }}" -t "$IMAGE:latest" modernized/frontend
+          docker push "$IMAGE:${{ env.COMMIT_SHA }}"
+          docker push "$IMAGE:latest"
+
+  deploy-backend:
+    name: Cloud Run deploy (backend)
+    needs: [gcp-auth, publish-images]
+    runs-on: ubuntu-latest
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_PROJECT_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: genapp-backend
+          region: ${{ env.GCP_REGION }}
+          image: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ needs.gcp-auth.outputs.project_id }}/${{ env.AR_REPO }}/backend:${{ env.COMMIT_SHA }}
+          flags: --allow-unauthenticated --max-instances=1
+      - name: Verify backend health
+        run: |
+          for i in $(seq 1 20); do
+            if curl -fsS "${{ steps.deploy.outputs.url }}/api/health" | grep -q '"UP"'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'Backend health check did not pass' >&2
+          exit 1
+
+  deploy-frontend:
+    name: Cloud Run deploy (frontend)
+    needs: [gcp-auth, publish-images, deploy-backend]
+    runs-on: ubuntu-latest
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_PROJECT_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: genapp-frontend
+          region: ${{ env.GCP_REGION }}
+          image: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ needs.gcp-auth.outputs.project_id }}/${{ env.AR_REPO }}/frontend:${{ env.COMMIT_SHA }}
+          flags: --allow-unauthenticated
+          env_vars: BACKEND_URL=${{ needs.deploy-backend.outputs.url }}
+      - name: Verify frontend is accessible
+        run: |
+          for i in $(seq 1 20); do
+            if curl -fsS "${{ steps.deploy.outputs.url }}/" | grep -qi '<div id="root"'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'Frontend smoke check did not pass' >&2
+          exit 1
+
+  postdeployment-verification:
+    name: Post-deployment Playwright verification
+    needs: [deploy-backend, deploy-frontend]
+    if: always() && needs.deploy-backend.result == 'success' && needs.deploy-frontend.result == 'success'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: modernized/frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT_SHA }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: modernized/frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run 20 analysis-derived post-deployment scripts
+        env:
+          PLAYWRIGHT_BASE_URL: ${{ needs.deploy-frontend.outputs.url }}
+        run: |
+          set +e
+          npx playwright test --config=playwright.postdeployment.config.ts
+          code=$?
+          set -e
+          echo "PLAYWRIGHT_EXIT_CODE=$code" >> "$GITHUB_ENV"
+          exit 0
+      - name: Publish score to workflow summary
+        if: always()
+        env:
+          FRONTEND_URL: ${{ needs.deploy-frontend.outputs.url }}
+          BACKEND_URL: ${{ needs.deploy-backend.outputs.url }}
+          COMMIT_SHA: ${{ env.COMMIT_SHA }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const file = 'playwright-report/results.json';
+          if (!fs.existsSync(file)) {
+            console.error('Playwright JSON report was not generated');
+            process.exit(1);
+          }
+          const report = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const stats = report.stats || {};
+          const passed = (stats.expected || 0) + (stats.flaky || 0);
+          const failed = stats.unexpected || 0;
+          const skipped = stats.skipped || 0;
+          const total = passed + failed + skipped;
+          const pct = total ? Math.round((passed / total) * 1000) / 10 : 0;
+          const failures = [];
+          function walk(suite, titles = []) {
+            for (const spec of suite.specs || []) {
+              for (const test of spec.tests || []) {
+                const last = (test.results || []).at(-1) || {};
+                if (last.status && last.status !== test.expectedStatus) {
+                  failures.push(`- ${[...titles, suite.title, spec.title].filter(Boolean).join(' › ')} — ${last.status}: ${(last.error?.message || '').split('\n')[0]}`);
+                }
+              }
+            }
+            for (const child of suite.suites || []) walk(child, [...titles, suite.title].filter(Boolean));
+          }
+          for (const suite of report.suites || []) walk(suite);
+          const lines = [
+            '## Post-deployment Playwright verification',
+            '',
+            `Frontend: ${process.env.FRONTEND_URL}`,
+            `Backend: ${process.env.BACKEND_URL}`,
+            `Commit: ${process.env.COMMIT_SHA}`,
+            '',
+            '| Total | Passed | Failed | Skipped | Pass percentage |',
+            '| ---: | ---: | ---: | ---: | ---: |',
+            `| ${total} | ${passed} | ${failed} | ${skipped} | ${pct}% |`,
+            '',
+            `[Open workflow artifacts for the detailed Playwright HTML report, traces, screenshots, and videos](https://github.com/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}#artifacts)`,
+          ];
+          if (failures.length) lines.push('', '### Failed or unexpected results', ...failures.slice(0, 30));
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+          console.log(lines.join('\n'));
+          if (total !== 20) console.error(`Expected 20 post-deployment scripts, found ${total}`);
+          if (total !== 20 || pct < 90) process.exit(1);
+          NODE
+      - name: Upload Playwright report and failure artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postdeployment-playwright-report
+          path: |
+            modernized/frontend/playwright-report/**
+            modernized/frontend/test-results/**
+          if-no-files-found: warn
+          retention-days: 14
