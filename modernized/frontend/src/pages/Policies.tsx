@@ -212,9 +212,9 @@ export default function Policies() {
 
   async function save(isUpdate: boolean) {
     setError(null); setSuccess(null);
-    const body = formToBody();
-    if (!isUpdate) body.customerNumber = Number(customerNumber);
     try {
+      const body = formToBody();
+      if (!isUpdate) body.customerNumber = Number(customerNumber);
       const p = isUpdate
         ? await api.updatePolicy(cfg.path, Number(customerNumber), Number(policyNumber), body)
         : await api.addPolicy(cfg.path, body);
