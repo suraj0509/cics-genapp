@@ -1,6 +1,7 @@
 package com.genapp.web;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -38,8 +39,7 @@ class ApiContractTest {
         String body = "{\"firstName\":\"Web\",\"lastName\":\"Test\",\"dateOfBirth\":\"1990-05-05\","
                 + "\"houseName\":\"\",\"houseNumber\":\"2\",\"postcode\":\"xy12zw\","
                 + "\"phoneHome\":\"\",\"phoneMobile\":\"\",\"emailAddress\":\"web@test.com\"}";
-        String created = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
-                        .post("/api/customers").contentType(MediaType.APPLICATION_JSON).content(body))
+        String created = mvc.perform(post("/api/customers").contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.customerNumber").value(1000001))
                 .andExpect(jsonPath("$.postcode").value("XY12ZW"))
@@ -47,6 +47,17 @@ class ApiContractTest {
         mvc.perform(get("/api/customers/1000001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.firstName").value("Web"));
+    }
+
+
+    @Test
+    void fractionalIntegerPolicyAmountMapsTo400WithRc98() throws Exception {
+        String body = "{\"customerNumber\":2,\"make\":\"TEST\",\"model\":\"X\",\"value\":1000,"
+                + "\"regNumber\":\"T1\",\"colour\":\"RED\",\"cc\":1000,"
+                + "\"yearOfManufacture\":\"2020-01-01\",\"premium\":10.5,\"accidents\":0}";
+        mvc.perform(post("/api/policies/motor").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.returnCode").value("98"));
     }
 
     @Test

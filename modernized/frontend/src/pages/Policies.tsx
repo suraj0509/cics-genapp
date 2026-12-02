@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { api, type Policy } from '../api';
+import { api, ApiError, type Policy } from '../api';
 import { ErrorBox, Field, KV, Panel, SuccessBox } from '../components';
 
 interface FieldDef {
@@ -181,7 +181,11 @@ export default function Policies() {
     for (const [k, v] of Object.entries(form)) {
       if (v === '' || v == null) continue;
       if (NUMERIC.has(k)) {
-        body[k] = Number(v);
+        const n = Number(v);
+        if (!Number.isInteger(n)) {
+          throw new ApiError(400, '98', `${k} must be a whole number`);
+        }
+        body[k] = n;
       } else {
         body[k] = v;
       }
