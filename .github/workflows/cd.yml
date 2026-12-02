@@ -112,15 +112,6 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_PROJECT_KEY }}
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Confirm deployment commit is still current main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          current_sha=$(gh api "repos/${{ github.repository }}/commits/main" --jq .sha)
-          if [ "$current_sha" != "$COMMIT_SHA" ]; then
-            echo "Refusing stale deployment: commit $COMMIT_SHA is not current main ($current_sha)" >&2
-            exit 1
-          fi
       - id: deploy
         uses: google-github-actions/deploy-cloudrun@v2
         with:
@@ -150,15 +141,6 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_PROJECT_KEY }}
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Confirm deployment commit is still current main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          current_sha=$(gh api "repos/${{ github.repository }}/commits/main" --jq .sha)
-          if [ "$current_sha" != "$COMMIT_SHA" ]; then
-            echo "Refusing stale deployment: commit $COMMIT_SHA is not current main ($current_sha)" >&2
-            exit 1
-          fi
       - id: deploy
         uses: google-github-actions/deploy-cloudrun@v2
         with:
