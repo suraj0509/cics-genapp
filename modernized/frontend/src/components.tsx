@@ -28,6 +28,7 @@ export function Field(props: {
       <label htmlFor={name}>{label}{required ? ' *' : ''}</label>
       {options ? (
         <select id={name} name={name} value={value} onChange={(e) => onChange(e.target.value)}>
+          {value === '' && !options.some((o) => o.value === '') && <option value="" disabled>Select…</option>}
           {options.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>
           ))}
