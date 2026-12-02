@@ -96,18 +96,30 @@ await check('customer field length validation returns RC 98 / HTTP 400', async (
   }), 400, '98');
 });
 
-await check('customer update replaces fields', async () => {
-  const r = await api(BACKEND, '/api/customers/1', {
-    method: 'PUT',
-    body: JSON.stringify({
-      firstName: 'Andrew', lastName: 'Pandy', dateOfBirth: '1950-07-11',
-      houseName: ' ', houseNumber: '34', postcode: 'pi101oo',
-      phoneHome: '01962 811234', phoneMobile: '07799 123456',
-      emailAddress: 'A.Pandy@beebhouse.com',
-    }),
-  });
-  expect(r.status === 200, `HTTP ${r.status}`);
-  expect(r.body?.postcode === 'PI101OO', `postcode: ${r.body?.postcode}`);
+await check('customer update replaces fields and restores the original record', async () => {
+  const before = await api(BACKEND, '/api/customers/1');
+  expect(before.status === 200, `initial fetch HTTP ${before.status}`);
+  const original = { ...before.body };
+  delete original.customerNumber;
+  delete original.returnCode;
+  try {
+    const r = await api(BACKEND, '/api/customers/1', {
+      method: 'PUT',
+      body: JSON.stringify({
+        firstName: 'Andrew', lastName: 'Pandy', dateOfBirth: '1950-07-11',
+        houseName: ' ', houseNumber: '34', postcode: 'pi101oo',
+        phoneHome: '01962 811234', phoneMobile: '07799 123456',
+        emailAddress: 'A.Pandy@beebhouse.com',
+      }),
+    });
+    expect(r.status === 200, `HTTP ${r.status}`);
+    expect(r.body?.postcode === 'PI101OO', `postcode: ${r.body?.postcode}`);
+  } finally {
+    await api(BACKEND, '/api/customers/1', {
+      method: 'PUT',
+      body: JSON.stringify(original),
+    });
+  }
 });
 
 await check('seeded motor policy inquire (customer 2, policy 1)', async () => {
