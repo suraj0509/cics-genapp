@@ -33,10 +33,15 @@ export default function Customers() {
 
   async function save(isUpdate: boolean) {
     setError(null); setSuccess(null);
-    const body = { ...form, customerNumber: isUpdate ? Number(number) : undefined };
+    if (isUpdate && customer && Number(number) !== customer.customerNumber) {
+      setError(new ApiError(400, '98', 'Load the selected customer before updating'));
+      return;
+    }
+    const targetNumber = isUpdate && customer ? customer.customerNumber : Number(number);
+    const body = { ...form, customerNumber: isUpdate ? targetNumber : undefined };
     try {
       const c = isUpdate
-        ? await api.updateCustomer(Number(number), body)
+        ? await api.updateCustomer(targetNumber, body)
         : await api.addCustomer(body);
       setCustomer(c);
       setForm({ ...EMPTY, ...c });
